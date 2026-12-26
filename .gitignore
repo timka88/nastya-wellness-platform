@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Builds & local data
+frontend/dist/
+backend/data/
+backups/
+*.db
+*.sqlite3
+*.enc
+
+# Env & OS
+.env
+.DS_Store
