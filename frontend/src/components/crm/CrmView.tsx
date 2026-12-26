@@ -38,10 +38,10 @@ export function CrmView() {
 
   const activeClient = clients.find((c) => c.id === selectedId) || filtered[0] || clients[0];
 
-  const handleAddSubmit = (e: React.FormEvent) => {
+  const handleAddSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim() || !newTg.trim()) return;
-    const id = addClient(newName, newTg, newFormat);
+    const id = await addClient(newName, newTg, newFormat);
     setSelectedId(id);
     setNewName('');
     setNewTg('');
