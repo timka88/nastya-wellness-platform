@@ -3,9 +3,9 @@ import { LockOpen, Send } from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
 
 export function TelegramAuthGate() {
-  const { currentUserName, activeBotCode, requestNewBotCode, loginCabinet } = usePlatform();
-  const [name, setName] = useState(currentUserName);
-  const [code, setCode] = useState(activeBotCode);
+  const { activeBotCode, requestNewBotCode, loginCabinet } = usePlatform();
+  const [name, setName] = useState('');
+  const [code, setCode] = useState('');
   const [consent, setConsent] = useState(true);
   const [error, setError] = useState('');
 
@@ -55,8 +55,9 @@ export function TelegramAuthGate() {
             type="text"
             required
             value={name}
+            placeholder="Ваше имя"
             onChange={(e) => setName(e.target.value)}
-            className="w-full px-3.5 py-2.5 rounded-lg border border-line bg-ground text-sm text-ink"
+            className="w-full px-3.5 py-2.5 rounded-lg border border-line bg-ground text-sm text-ink placeholder:text-muted/60"
           />
         </div>
 

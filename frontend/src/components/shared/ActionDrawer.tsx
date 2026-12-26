@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
 import { formatRub } from '../../services/api';
@@ -8,8 +8,6 @@ export function ActionDrawer() {
     drawer,
     closeDrawer,
     schedule,
-    currentUserName,
-    currentUserTelegram,
     confirmBooking,
     confirmPayment,
   } = usePlatform();
@@ -20,18 +18,29 @@ export function ActionDrawer() {
     schedule[0];
 
   const [slotId, setSlotId] = useState(availableSlot?.id || '');
-  const [name, setName] = useState(currentUserName);
-  const [telegram, setTelegram] = useState(currentUserTelegram);
+  const [name, setName] = useState('');
+  const [telegram, setTelegram] = useState('');
   const [payMethod, setPayMethod] = useState('СБП');
-  const [email, setEmail] = useState('alina@example.ru');
+  const [email, setEmail] = useState('');
+  const mouseDownOnBackdropRef = useRef(false);
 
   useEffect(() => {
     if (drawer.open) {
       setSlotId(availableSlot?.id || '');
-      setName(currentUserName);
-      setTelegram(currentUserTelegram);
+      setName('');
+      setTelegram('');
+      setEmail('');
     }
-  }, [drawer.open, drawer.scheduleId, availableSlot?.id, currentUserName, currentUserTelegram]);
+  }, [drawer.open, drawer.scheduleId, availableSlot?.id]);
+
+  useEffect(() => {
+    if (!drawer.open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeDrawer();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [drawer.open, closeDrawer]);
 
   if (!drawer.open) return null;
 
@@ -50,8 +59,13 @@ export function ActionDrawer() {
       role="dialog"
       aria-modal="true"
       aria-labelledby="drawer-heading"
+      onMouseDown={(e) => {
+        mouseDownOnBackdropRef.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) closeDrawer();
+        const shouldClose = mouseDownOnBackdropRef.current && e.target === e.currentTarget;
+        mouseDownOnBackdropRef.current = false;
+        if (shouldClose) closeDrawer();
       }}
       className="fixed inset-0 z-50 bg-ink/40 flex justify-end"
     >
@@ -103,8 +117,9 @@ export function ActionDrawer() {
                     type="text"
                     required
                     value={name}
+                    placeholder="Ваше имя"
                     onChange={(e) => setName(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-line bg-ground text-sm"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-line bg-ground text-sm text-ink placeholder:text-muted/60"
                   />
                 </div>
                 <div>
@@ -116,8 +131,9 @@ export function ActionDrawer() {
                     type="text"
                     required
                     value={telegram}
+                    placeholder="@username"
                     onChange={(e) => setTelegram(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-line bg-ground text-sm"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-line bg-ground text-sm text-ink placeholder:text-muted/60"
                   />
                 </div>
                 <label className="flex items-start gap-2.5 cursor-pointer">
@@ -180,8 +196,9 @@ export function ActionDrawer() {
                     type="email"
                     required
                     value={email}
+                    placeholder="name@example.com"
                     onChange={(e) => setEmail(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-lg border border-line bg-ground text-sm"
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-line bg-ground text-sm text-ink placeholder:text-muted/60"
                   />
                 </div>
                 <p className="text-xs text-muted">
