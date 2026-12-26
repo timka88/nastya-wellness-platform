@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
-import { CalendarCheck, ShieldCheck } from 'lucide-react';
+import { CalendarCheck, Shield, ShieldCheck } from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
 import type { ClientProfile } from '../../types/platform';
 
 export function ClientDetailPanel({ client }: { client?: ClientProfile }) {
-  const { regenerateClientCode, addForwardedNote } = usePlatform();
+  const { regenerateClientCode, addForwardedNote, updateClientRole } = usePlatform();
   const [noteText, setNoteText] = useState('');
 
   if (!client) {
@@ -14,6 +14,8 @@ export function ClientDetailPanel({ client }: { client?: ClientProfile }) {
       </div>
     );
   }
+
+  const isClientAdmin = client.role === 'admin';
 
   const handleNoteSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -26,10 +28,25 @@ export function ClientDetailPanel({ client }: { client?: ClientProfile }) {
     <div className="bg-surface border border-line rounded-2xl p-5 sm:p-6 flex flex-col gap-5">
       <div className="flex items-start justify-between gap-3 pb-4 border-b border-line">
         <div>
-          <h2 className="text-2xl font-medium text-ink">{client.name}</h2>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="text-2xl font-medium text-ink">{client.name}</h2>
+            {isClientAdmin && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-ink text-white text-xs font-medium">
+                <Shield className="w-3 h-3" />
+                <span>Админ</span>
+              </span>
+            )}
+          </div>
           <div className="text-sm text-muted">{client.telegram}</div>
+          <button
+            type="button"
+            onClick={() => void updateClientRole(client.id, isClientAdmin ? 'client' : 'admin')}
+            className="mt-2 text-xs font-medium text-accent hover:underline cursor-pointer"
+          >
+            {isClientAdmin ? 'Снять права администратора' : 'Выдать права администратора (доступ к CRM)'}
+          </button>
         </div>
-        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-accent-soft text-accent text-xs font-medium">
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-accent-soft text-accent text-xs font-medium shrink-0">
           <ShieldCheck className="w-3.5 h-3.5" />
           <span>152-ФЗ</span>
         </span>

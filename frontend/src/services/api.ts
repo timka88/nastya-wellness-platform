@@ -9,11 +9,18 @@ const FALLBACK_API = IS_LOCAL_HOST
   : '';
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || FALLBACK_API).replace(/\/$/, '');
 
-export async function apiRequest<T>(path: string, options?: RequestInit): Promise<T | null> {
+export async function apiRequest<T>(
+  path: string,
+  options?: RequestInit,
+  authToken?: string
+): Promise<T | null> {
   if (!API_BASE_URL) return null;
   try {
+    const authHeader: Record<string, string> = authToken
+      ? { Authorization: `Bearer ${authToken}` }
+      : {};
     const res = await fetch(`${API_BASE_URL}${path}`, {
-      headers: { 'Content-Type': 'application/json', ...(options?.headers || {}) },
+      headers: { 'Content-Type': 'application/json', ...authHeader, ...(options?.headers || {}) },
       ...options,
     });
     if (!res.ok) return null;

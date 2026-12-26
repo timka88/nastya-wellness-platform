@@ -1,15 +1,30 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import inspect, text
 from .config import settings
 from .database import Base, SessionLocal, engine
 from .routers import auth, cabinet, crm, public
 from .seed import seed_initial_data
 
 
+def _ensure_client_rbac_columns() -> None:
+    inspector = inspect(engine)
+    if "clients" not in inspector.get_table_names():
+        return
+    existing = {col["name"] for col in inspector.get_columns("clients")}
+    with engine.begin() as conn:
+        if "role" not in existing:
+            conn.execute(text("ALTER TABLE clients ADD COLUMN role VARCHAR(24) NOT NULL DEFAULT 'client'"))
+        if "api_token" not in existing:
+            conn.execute(text("ALTER TABLE clients ADD COLUMN api_token VARCHAR(64)"))
+            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_clients_api_token ON clients (api_token)"))
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    _ensure_client_rbac_columns()
     db = SessionLocal()
     try:
         seed_initial_data(db)

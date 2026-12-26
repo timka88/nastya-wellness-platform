@@ -2,9 +2,11 @@ import random
 import secrets
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+from ..config import settings
 from ..database import get_db
 from ..models import AuthSession, Client, utcnow
 from ..schemas import AuthVerifyRequest, BotCodeRequest
+from ..security import issue_session_token, resolve_client_role
 from ..telegram_notify import get_bot_username
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -27,11 +29,14 @@ def _upsert_telegram_client(
         client = db.query(Client).filter(Client.telegram.ilike(tg)).first()
 
     code = str(random.randint(100000, 999999))
+    is_admin = settings.is_admin_identity(telegram_user_id, tg)
+
     if not client:
         client = Client(
             name=name.strip() or "Клиент",
             telegram=tg,
             telegram_user_id=telegram_user_id,
+            role="admin" if is_admin else "client",
             status="active",
             consent_152fz=True,
             consent_at=utcnow(),
@@ -43,6 +48,8 @@ def _upsert_telegram_client(
         client.consent_152fz = True
         client.consent_at = utcnow()
         client.bot_code = code
+        if is_admin:
+            client.role = "admin"
         if name.strip() and client.name in ("Клиент", "Новый участник", ""):
             client.name = name.strip()
         if telegram_user_id:
@@ -77,12 +84,17 @@ def verify_bot_code(payload: AuthVerifyRequest, db: Session = Depends(get_db)):
     if not client:
         raise HTTPException(status_code=401, detail="Неверный или устаревший код доступа")
 
+    session_token = issue_session_token(client, db)
+    role = resolve_client_role(client)
+
     return {
         "authenticated": True,
+        "session_token": session_token,
         "client": {
             "id": client.id,
             "name": client.name,
             "telegram": client.telegram,
+            "role": role,
             "consent_152fz": client.consent_152fz,
         },
     }
@@ -115,7 +127,12 @@ def confirm_telegram_login_session(token: str, payload: BotCodeRequest, db: Sess
     session.status = "confirmed"
     session.client_id = client.id
     db.commit()
-    return {"status": "confirmed", "client_id": client.id, "name": client.name}
+    return {
+        "status": "confirmed",
+        "client_id": client.id,
+        "name": client.name,
+        "role": resolve_client_role(client),
+    }
 
 
 @router.get("/telegram-session/{token}")
@@ -131,12 +148,17 @@ def get_telegram_login_session(token: str, db: Session = Depends(get_db)):
     if not client:
         return {"status": "pending"}
 
+    session_token = issue_session_token(client, db)
+    role = resolve_client_role(client)
+
     return {
         "status": "confirmed",
+        "session_token": session_token,
         "client": {
             "id": client.id,
             "name": client.name,
             "telegram": client.telegram,
+            "role": role,
             "consent_152fz": client.consent_152fz,
         },
     }

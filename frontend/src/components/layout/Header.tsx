@@ -1,16 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, Leaf } from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
 import type { AppMode } from '../../types/platform';
 
-const TABS: { id: AppMode; label: string }[] = [
-  { id: 'site', label: 'Сайт' },
-  { id: 'cabinet', label: 'Кабинет' },
-  { id: 'crm', label: 'CRM' },
-];
-
 export function Header() {
-  const { mode, setMode, openDrawer } = usePlatform();
+  const { mode, setMode, openDrawer, isAdmin } = usePlatform();
+  const visibleTabs = useMemo<{ id: AppMode; label: string }[]>(() => {
+    const base: { id: AppMode; label: string }[] = [
+      { id: 'site', label: 'Сайт' },
+      { id: 'cabinet', label: 'Кабинет' },
+    ];
+    if (isAdmin) {
+      base.push({ id: 'crm', label: 'CRM' });
+    }
+    return base;
+  }, [isAdmin]);
+
   const btnRefs = useRef<Record<AppMode, HTMLButtonElement | null>>({
     site: null,
     cabinet: null,
@@ -27,7 +32,7 @@ export function Header() {
     syncPill();
     window.addEventListener('resize', syncPill);
     return () => window.removeEventListener('resize', syncPill);
-  }, [mode]);
+  }, [mode, isAdmin]);
 
   return (
     <header className="sticky top-0 z-30 bg-ground/95 border-b border-line">
@@ -57,7 +62,7 @@ export function Header() {
               transform: `translateX(${pillStyle.left - 3}px)`,
             }}
           />
-          {TABS.map((tab) => {
+          {visibleTabs.map((tab) => {
             const active = mode === tab.id;
             return (
               <button

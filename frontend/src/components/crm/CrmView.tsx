@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, HardDrive, Search, UserPlus } from 'lucide-react';
+import { Download, HardDrive, Lock, Search, UserPlus } from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
 import { exportClientsToCsv, formatRub } from '../../services/api';
 import type { ClientStatus } from '../../types/platform';
@@ -14,7 +14,7 @@ const STATUS_FILTERS: { id: 'all' | ClientStatus; label: string }[] = [
 ];
 
 export function CrmView() {
-  const { clients, addClient, notify } = usePlatform();
+  const { clients, addClient, notify, isAdmin, setMode } = usePlatform();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ClientStatus>('all');
   const [selectedId, setSelectedId] = useState(clients[0]?.id || 'c1');
@@ -23,6 +23,32 @@ export function CrmView() {
   const [newTg, setNewTg] = useState('');
   const [newFormat, setNewFormat] = useState('Онлайн-доступ');
   const [backupLabel, setBackupLabel] = useState('Последняя проверка: сегодня');
+
+  if (!isAdmin) {
+    return (
+      <main className="flex-1 view-enter">
+        <div className="max-w-lg mx-auto px-4 sm:px-6 py-16">
+          <div className="bg-surface border border-line rounded-2xl p-6 sm:p-8 text-center flex flex-col items-center gap-4">
+            <span className="w-12 h-12 rounded-full bg-tint text-accent flex items-center justify-center">
+              <Lock className="w-5 h-5" />
+            </span>
+            <h1 className="text-2xl font-medium text-ink">Доступ только для администраторов</h1>
+            <p className="text-sm text-muted">
+              Раздел CRM открыт для Насти и администраторов платформы. Войдите в личный кабинет через
+              Telegram-аккаунт с правами администратора.
+            </p>
+            <button
+              type="button"
+              onClick={() => setMode('cabinet')}
+              className="btn-primary px-5 py-2.5 text-sm"
+            >
+              Перейти ко входу в кабинет
+            </button>
+          </div>
+        </div>
+      </main>
+    );
+  }
 
   const q = search.trim().toLowerCase();
   const filtered = clients.filter((c) => {

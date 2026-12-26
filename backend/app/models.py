@@ -15,6 +15,8 @@ class Client(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     telegram: Mapped[str] = mapped_column(String(80), unique=True, index=True, nullable=False)
     telegram_user_id: Mapped[int | None] = mapped_column(Integer, unique=True, nullable=True)
+    role: Mapped[str] = mapped_column(String(24), default="client")  # admin | client
+    api_token: Mapped[str | None] = mapped_column(String(64), unique=True, index=True, nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="active")  # active | offline | attention
     format: Mapped[str] = mapped_column(String(80), default="Онлайн-доступ")
     consent_152fz: Mapped[bool] = mapped_column(Boolean, default=False)

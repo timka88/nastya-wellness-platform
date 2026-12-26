@@ -1,5 +1,7 @@
 export type AppMode = 'site' | 'cabinet' | 'crm';
 
+export type UserRole = 'guest' | 'client' | 'admin';
+
 export type ScheduleType = 'offline' | 'online' | 'event';
 
 export type ClientStatus = 'active' | 'offline' | 'attention';
@@ -66,6 +68,7 @@ export interface ClientProfile {
   id: string;
   name: string;
   telegram: string;
+  role?: 'admin' | 'client';
   status: ClientStatus;
   statusLabel: string;
   consent152: boolean;

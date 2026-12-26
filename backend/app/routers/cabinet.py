@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import Booking, Checkin, Client, Lesson, LessonProgress
 from ..schemas import CheckinCreateRequest
+from ..security import resolve_client_role
 from ..telegram_notify import send_telegram_message
 
 router = APIRouter(prefix="/api/cabinet", tags=["cabinet"])
@@ -38,6 +39,7 @@ def get_cabinet(client_id: int, db: Session = Depends(get_db)):
             "id": client.id,
             "name": client.name,
             "telegram": client.telegram,
+            "role": resolve_client_role(client),
             "telegramLinked": bool(client.telegram_user_id),
         },
         "lessons": [

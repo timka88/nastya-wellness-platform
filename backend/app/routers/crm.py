@@ -3,18 +3,24 @@ import io
 import random
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import BackupLog, Client, ForwardedNote, Lesson, LessonProgress, utcnow
 from ..schemas import ClientCreateRequest, NoteCreateRequest
+from ..security import require_admin, resolve_client_role
 
-router = APIRouter(prefix="/api/crm", tags=["crm"])
+router = APIRouter(prefix="/api/crm", tags=["crm"], dependencies=[Depends(require_admin)])
 
 STATUS_LABELS = {
     "active": "Активный доступ",
     "offline": "Офлайн-запись",
     "attention": "Нужен контакт",
 }
+
+
+class RoleUpdateRequest(BaseModel):
+    role: str
 
 
 def serialize_client(c: Client, total_lessons: int, db: Session) -> dict:
@@ -27,6 +33,7 @@ def serialize_client(c: Client, total_lessons: int, db: Session) -> dict:
         "id": c.id,
         "name": c.name,
         "telegram": c.telegram,
+        "role": resolve_client_role(c),
         "status": c.status,
         "statusLabel": STATUS_LABELS.get(c.status, c.status),
         "consent152": c.consent_152fz,
@@ -83,6 +90,7 @@ def create_client(payload: ClientCreateRequest, db: Session = Depends(get_db)):
     c = Client(
         name=payload.name.strip(),
         telegram=tg,
+        role="client",
         status="offline" if payload.format == "Офлайн-группа" else "active",
         format=payload.format,
         consent_152fz=True,
@@ -94,6 +102,18 @@ def create_client(payload: ClientCreateRequest, db: Session = Depends(get_db)):
     db.refresh(c)
     total_lessons = db.query(Lesson).count() or 4
     return serialize_client(c, total_lessons, db)
+
+
+@router.post("/clients/{client_id}/role")
+def update_client_role(client_id: int, payload: RoleUpdateRequest, db: Session = Depends(get_db)):
+    if payload.role not in ("admin", "client"):
+        raise HTTPException(status_code=400, detail="Роль должна быть admin или client")
+    c = db.query(Client).filter(Client.id == client_id).first()
+    if not c:
+        raise HTTPException(status_code=404, detail="Клиент не найден")
+    c.role = payload.role
+    db.commit()
+    return {"client_id": c.id, "role": resolve_client_role(c)}
 
 
 @router.post("/clients/{client_id}/regenerate-code")
@@ -124,10 +144,10 @@ def export_csv(db: Session = Depends(get_db)):
     buf = io.StringIO()
     buf.write("\ufeff")
     writer = csv.writer(buf)
-    writer.writerow(["Имя", "Telegram", "Статус", "Формат", "152-ФЗ", "Уроки", "Энергия", "Оплаты (₽)"])
+    writer.writerow(["Имя", "Telegram", "Роль", "Статус", "Формат", "152-ФЗ", "Уроки", "Энергия", "Оплаты (₽)"])
     for c in clients:
         writer.writerow([
-            c["name"], c["telegram"], c["statusLabel"], c["format"],
+            c["name"], c["telegram"], "Админ" if c["role"] == "admin" else "Клиент", c["statusLabel"], c["format"],
             "Да" if c["consent152"] else "Нет", c["lessonsDone"], f'{c["lastEnergy"]}/5', c["totalPaid"],
         ])
     buf.seek(0)

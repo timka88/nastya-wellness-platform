@@ -1,7 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
   INITIAL_BOOKINGS,
-  INITIAL_CLIENTS,
   INITIAL_FORMATS,
   INITIAL_LESSONS,
   INITIAL_SCHEDULE,
@@ -22,6 +21,7 @@ import type {
   Lesson,
   ScheduleSlot,
   ToastMessage,
+  UserRole,
 } from '../types/platform';
 
 interface PersistedSlice {
@@ -34,6 +34,8 @@ interface PersistedSlice {
   currentClientId: number | null;
   currentUserName: string;
   currentUserTelegram: string;
+  currentUserRole: UserRole;
+  sessionToken: string;
   telegramLinked: boolean;
 }
 
@@ -46,6 +48,8 @@ interface PlatformContextValue {
   mode: AppMode;
   setMode: (mode: AppMode) => void;
   apiConnected: boolean;
+  isAdmin: boolean;
+  currentUserRole: UserRole;
   telegramLinked: boolean;
   formats: FormatItem[];
   schedule: ScheduleSlot[];
@@ -73,6 +77,7 @@ interface PlatformContextValue {
   confirmBooking: (slotId: string, name: string, telegram: string) => void;
   confirmPayment: (method: string, email: string) => void;
   addClient: (name: string, telegram: string, format: string) => Promise<string>;
+  updateClientRole: (clientId: string, role: 'admin' | 'client') => Promise<void>;
   regenerateClientCode: (clientId: string) => void;
   addForwardedNote: (clientId: string, text: string) => void;
 }
@@ -84,11 +89,13 @@ const DEFAULT_PERSISTED: PersistedSlice = {
   lessons: INITIAL_LESSONS,
   bookings: INITIAL_BOOKINGS,
   cabinetCheckins: [],
-  clients: INITIAL_CLIENTS,
+  clients: [],
   isCabinetAuth: false,
   currentClientId: null,
   currentUserName: '',
   currentUserTelegram: '',
+  currentUserRole: 'guest',
+  sessionToken: '',
   telegramLinked: false,
 };
 
@@ -102,26 +109,38 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [drawer, setDrawer] = useState<DrawerState>({ open: false, mode: 'booking' });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  const syncFromBackend = useCallback(async () => {
-    const [remoteSchedule, remoteClients] = await Promise.all([
-      apiRequest<ScheduleSlot[]>('/api/schedule'),
-      apiRequest<ClientProfile[]>('/api/crm/clients'),
-    ]);
-    if (remoteSchedule || remoteClients) {
+  const isAdmin = persisted.isCabinetAuth && persisted.currentUserRole === 'admin';
+
+  const syncPublicFromBackend = useCallback(async () => {
+    const remoteSchedule = await apiRequest<ScheduleSlot[]>('/api/schedule');
+    if (remoteSchedule) {
       setApiConnected(true);
-      setPersisted((prev) => ({
-        ...prev,
-        schedule: remoteSchedule || prev.schedule,
-        clients: remoteClients
-          ? remoteClients.map((c) => ({ ...c, id: String(c.id) }))
-          : prev.clients,
-      }));
+      setPersisted((prev) => ({ ...prev, schedule: remoteSchedule }));
     }
   }, []);
 
+  const syncCrmFromBackend = useCallback(async (tokenOverride?: string) => {
+    const token = tokenOverride ?? persisted.sessionToken;
+    if (!token) return;
+    const remoteClients = await apiRequest<ClientProfile[]>('/api/crm/clients', undefined, token);
+    if (remoteClients) {
+      setApiConnected(true);
+      setPersisted((prev) => ({
+        ...prev,
+        clients: remoteClients.map((c) => ({ ...c, id: String(c.id) })),
+      }));
+    }
+  }, [persisted.sessionToken]);
+
   const syncCabinetFromBackend = useCallback(async (clientId: number) => {
     const cab = await apiRequest<{
-      client: { id: number; name: string; telegram: string; telegramLinked?: boolean };
+      client: {
+        id: number;
+        name: string;
+        telegram: string;
+        role?: 'admin' | 'client';
+        telegramLinked?: boolean;
+      };
       lessons: Lesson[];
       bookings: BookingRecord[];
       checkins?: CheckinEntry[];
@@ -135,53 +154,60 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         cabinetCheckins: (cab.checkins || []).map((ch) => ({ ...ch, id: String(ch.id) })),
         currentUserName: cab.client.name,
         currentUserTelegram: cab.client.telegram,
+        currentUserRole: cab.client.role || prev.currentUserRole || 'client',
         telegramLinked: Boolean(cab.client.telegramLinked),
       }));
     }
   }, []);
 
   const refreshNow = useCallback(async () => {
-    await syncFromBackend();
+    await syncPublicFromBackend();
     if (persisted.currentClientId) {
       await syncCabinetFromBackend(persisted.currentClientId);
     }
-  }, [syncFromBackend, syncCabinetFromBackend, persisted.currentClientId]);
+    if (isAdmin) {
+      await syncCrmFromBackend();
+    }
+  }, [syncPublicFromBackend, syncCabinetFromBackend, syncCrmFromBackend, persisted.currentClientId, isAdmin]);
 
   useEffect(() => {
-    void syncFromBackend();
-  }, [syncFromBackend]);
+    void syncPublicFromBackend();
+  }, [syncPublicFromBackend]);
+
+  useEffect(() => {
+    if (isAdmin) {
+      void syncCrmFromBackend();
+    }
+  }, [isAdmin, syncCrmFromBackend]);
+
+  // Если права администратора сняты или выполнен выход — уводим с вкладки CRM
+  useEffect(() => {
+    if (mode === 'crm' && !isAdmin) {
+      setModeState('site');
+    }
+  }, [mode, isAdmin]);
 
   // Автосинхронизация между Telegram-ботом и ЛК/CRM каждые 4 секунды
   useEffect(() => {
     if (mode !== 'cabinet' && mode !== 'crm') return;
     if (mode === 'cabinet' && !persisted.currentClientId) return;
+    if (mode === 'crm' && !isAdmin) return;
 
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       if (mode === 'cabinet' && persisted.currentClientId) {
         void syncCabinetFromBackend(persisted.currentClientId);
-      } else if (mode === 'crm') {
-        void syncFromBackend();
+      } else if (mode === 'crm' && isAdmin) {
+        void syncCrmFromBackend();
       }
     }, 4000);
 
     return () => window.clearInterval(timer);
-  }, [mode, persisted.currentClientId, syncCabinetFromBackend, syncFromBackend]);
+  }, [mode, persisted.currentClientId, isAdmin, syncCabinetFromBackend, syncCrmFromBackend]);
 
   useEffect(() => {
     savePersistedState(persisted);
   }, [persisted]);
-
-  const setMode = (next: AppMode) => {
-    setModeState(next);
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-    if (next === 'crm' || next === 'site') {
-      void syncFromBackend();
-    }
-    if (next === 'cabinet' && persisted.currentClientId) {
-      void syncCabinetFromBackend(persisted.currentClientId);
-    }
-  };
 
   const notify = (title: string, subtitle?: string) => {
     const id = `t-${Date.now()}-${Math.random()}`;
@@ -189,6 +215,24 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((item) => item.id !== id));
     }, 4200);
+  };
+
+  const setMode = (next: AppMode) => {
+    if (next === 'crm' && !isAdmin) {
+      notify('Доступ закрыт', 'Раздел CRM доступен только администраторам (Настя и соавтор).');
+      return;
+    }
+    setModeState(next);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    if (next === 'site') {
+      void syncPublicFromBackend();
+    }
+    if (next === 'crm' && isAdmin) {
+      void syncCrmFromBackend();
+    }
+    if (next === 'cabinet' && persisted.currentClientId) {
+      void syncCabinetFromBackend(persisted.currentClientId);
+    }
   };
 
   const openDrawer = (drawerMode: 'booking' | 'payment', scheduleId?: string) => {
@@ -221,10 +265,13 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const pollTelegramLogin = async (token: string): Promise<boolean> => {
     const res = await apiRequest<{
       status: 'pending' | 'confirmed';
-      client?: { id: number; name: string; telegram: string };
+      session_token?: string;
+      client?: { id: number; name: string; telegram: string; role?: 'admin' | 'client' };
     }>(`/api/auth/telegram-session/${token}`);
 
     if (res?.status === 'confirmed' && res.client) {
+      const role: UserRole = res.client.role === 'admin' ? 'admin' : 'client';
+      const sessionToken = res.session_token || '';
       setApiConnected(true);
       setPersisted((prev) => ({
         ...prev,
@@ -232,11 +279,20 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         currentClientId: res.client!.id,
         currentUserName: res.client!.name,
         currentUserTelegram: res.client!.telegram,
+        currentUserRole: role,
+        sessionToken,
         telegramLinked: true,
       }));
       await syncCabinetFromBackend(res.client.id);
-      await syncFromBackend();
-      notify('Вход через Telegram выполнен', `Синхронизация с ${res.client.telegram} активна.`);
+      if (role === 'admin' && sessionToken) {
+        await syncCrmFromBackend(sessionToken);
+      }
+      notify(
+        role === 'admin' ? 'Вход администратора выполнен' : 'Вход через Telegram выполнен',
+        role === 'admin'
+          ? `Открыт доступ к кабинету и CRM (${res.client.telegram}).`
+          : `Синхронизация с ${res.client.telegram} активна.`
+      );
       return true;
     }
     return false;
@@ -246,12 +302,15 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     if (code) {
       const res = await apiRequest<{
         authenticated: boolean;
-        client: { id: number; name: string; telegram: string };
+        session_token?: string;
+        client: { id: number; name: string; telegram: string; role?: 'admin' | 'client' };
       }>('/api/auth/verify', {
         method: 'POST',
         body: JSON.stringify({ code: code.trim(), consent_152fz: true }),
       });
       if (res?.authenticated) {
+        const role: UserRole = res.client.role === 'admin' ? 'admin' : 'client';
+        const sessionToken = res.session_token || '';
         setApiConnected(true);
         setPersisted((prev) => ({
           ...prev,
@@ -259,13 +318,23 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           currentClientId: res.client.id,
           currentUserName: name.trim() || res.client.name,
           currentUserTelegram: res.client.telegram,
+          currentUserRole: role,
+          sessionToken,
         }));
         await syncCabinetFromBackend(res.client.id);
-        notify('Вход выполнен', 'Закрытый кабинет синхронизирован с базой данных.');
+        if (role === 'admin' && sessionToken) {
+          await syncCrmFromBackend(sessionToken);
+        }
+        notify(
+          role === 'admin' ? 'Вход администратора выполнен' : 'Вход выполнен',
+          role === 'admin'
+            ? 'Открыт доступ ко всем разделам, включая CRM.'
+            : 'Закрытый кабинет синхронизирован с базой данных.'
+        );
         return true;
       }
       if (apiConnected) {
-        notify('Код не найден', 'Проверь 6-значный код из Telegram-бота или из вкладки CRM.');
+        notify('Код не найден', 'Проверь 6-значный код из Telegram-бота.');
         return false;
       }
     }
@@ -274,6 +343,9 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       isCabinetAuth: true,
       currentUserName: name.trim() || 'Гость',
+      currentUserRole: 'client',
+      sessionToken: '',
+      clients: [],
     }));
     notify('Вход выполнен', 'Закрытый кабинет и видеоуроки открыты.');
     return true;
@@ -284,8 +356,12 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       isCabinetAuth: false,
       currentClientId: null,
+      currentUserRole: 'guest',
+      sessionToken: '',
+      clients: [],
       telegramLinked: false,
     }));
+    setModeState((prev) => (prev === 'crm' ? 'site' : prev));
   };
 
   const toggleLessonComplete = (lessonId: string) => {
@@ -293,8 +369,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       void apiRequest(`/api/cabinet/${persisted.currentClientId}/lessons/${lessonId}/toggle`, {
         method: 'POST',
       }).then(() => {
-        void syncFromBackend();
         if (persisted.currentClientId) void syncCabinetFromBackend(persisted.currentClientId);
+        if (isAdmin) void syncCrmFromBackend();
       });
     }
     setPersisted((prev) => {
@@ -323,8 +399,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       }),
     }).then((res) => {
       if (res) {
-        void syncFromBackend();
         if (persisted.currentClientId) void syncCabinetFromBackend(persisted.currentClientId);
+        if (isAdmin) void syncCrmFromBackend();
       }
     });
 
@@ -352,7 +428,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         };
       }),
     }));
-    notify('Чек-ин сохранён', 'Данные синхронизированы с CRM и Telegram-ботом.');
+    notify('Чек-ин сохранён', 'Данные синхронизированы с Telegram-ботом.');
   };
 
   const confirmBooking = (slotId: string, name: string, telegram: string) => {
@@ -375,7 +451,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     }).then((res) => {
       if (res) {
         setApiConnected(true);
-        void syncFromBackend();
+        void syncPublicFromBackend();
+        if (isAdmin) void syncCrmFromBackend();
         if (persisted.currentClientId) void syncCabinetFromBackend(persisted.currentClientId);
         const tgNote = res.notified_telegram
           ? 'Подтверждение отправлено в Telegram!'
@@ -430,9 +507,11 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           ...prev,
           isCabinetAuth: true,
           currentClientId: res.client_id,
+          currentUserRole: prev.currentUserRole === 'admin' ? 'admin' : 'client',
         }));
-        await syncFromBackend();
+        await syncPublicFromBackend();
         await syncCabinetFromBackend(res.client_id);
+        if (isAdmin) await syncCrmFromBackend();
         notify(
           'Оплата сохранена в базе',
           `Чек НПД № ${res.receipt_number}. Код доступа: ${res.access_code}${
@@ -449,58 +528,71 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   };
 
   const addClient = async (name: string, telegram: string, format: string): Promise<string> => {
-    const res = await apiRequest<ClientProfile>('/api/crm/clients', {
-      method: 'POST',
-      body: JSON.stringify({ name: name.trim(), telegram: telegram.trim(), format }),
-    });
+    if (!isAdmin) return '';
+    const res = await apiRequest<ClientProfile>(
+      '/api/crm/clients',
+      {
+        method: 'POST',
+        body: JSON.stringify({ name: name.trim(), telegram: telegram.trim(), format }),
+      },
+      persisted.sessionToken
+    );
     if (res) {
-      await syncFromBackend();
+      await syncCrmFromBackend();
       notify('Клиент добавлен в базу', `${res.name} сохранён в CRM.`);
       return String(res.id);
     }
 
-    const id = `c-${Date.now()}`;
-    const cleanTg = telegram.startsWith('@') ? telegram : `@${telegram}`;
-    const newClient: ClientProfile = {
-      id,
-      name: name.trim(),
-      telegram: cleanTg,
-      status: format === 'Офлайн-группа' ? 'offline' : 'active',
-      statusLabel: format === 'Офлайн-группа' ? 'Офлайн-запись' : 'Активный доступ',
-      consent152: true,
-      botCode: generateBotCode(),
-      format,
-      totalPaid: 0,
-      lastEnergy: 4,
-      lessonsDone: `0 / ${persisted.lessons.length}`,
-      bookings: [format],
-      checkins: [],
-      forwardedNotes: [],
-    };
-    setPersisted((prev) => ({ ...prev, clients: [newClient, ...prev.clients] }));
-    notify('Клиент добавлен', `${newClient.name} в базе CRM.`);
-    return id;
+    notify('Не удалось добавить клиента', 'Проверь подключение к серверу и права администратора.');
+    return '';
+  };
+
+  const updateClientRole = async (clientId: string, role: 'admin' | 'client'): Promise<void> => {
+    if (!isAdmin) return;
+    const res = await apiRequest<{ client_id: number; role: 'admin' | 'client' }>(
+      `/api/crm/clients/${clientId}/role`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ role }),
+      },
+      persisted.sessionToken
+    );
+    if (res) {
+      await syncCrmFromBackend();
+      notify(
+        'Роль обновлена',
+        res.role === 'admin'
+          ? 'Пользователю выдан доступ администратора (CRM + все разделы).'
+          : 'Права администратора сняты — остался обычный доступ клиента.'
+      );
+    }
   };
 
   const regenerateClientCode = (clientId: string) => {
+    if (!isAdmin) return;
     void apiRequest<{ client_id: number; botCode: string }>(
       `/api/crm/clients/${clientId}/regenerate-code`,
-      { method: 'POST' }
+      { method: 'POST' },
+      persisted.sessionToken
     ).then((res) => {
       if (res) {
-        void syncFromBackend();
+        void syncCrmFromBackend();
         notify('Новый код сохранён', `Код ${res.botCode} обновлён в базе.`);
       }
     });
   };
 
   const addForwardedNote = (clientId: string, text: string) => {
-    if (!text.trim()) return;
-    void apiRequest(`/api/crm/clients/${clientId}/notes`, {
-      method: 'POST',
-      body: JSON.stringify({ text: text.trim() }),
-    }).then((res) => {
-      if (res) void syncFromBackend();
+    if (!isAdmin || !text.trim()) return;
+    void apiRequest(
+      `/api/crm/clients/${clientId}/notes`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ text: text.trim() }),
+      },
+      persisted.sessionToken
+    ).then((res) => {
+      if (res) void syncCrmFromBackend();
     });
     setPersisted((prev) => ({
       ...prev,
@@ -525,6 +617,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         mode,
         setMode,
         apiConnected,
+        isAdmin,
+        currentUserRole: persisted.currentUserRole,
         telegramLinked: persisted.telegramLinked,
         formats: INITIAL_FORMATS,
         schedule: persisted.schedule,
@@ -552,6 +646,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         confirmBooking,
         confirmPayment,
         addClient,
+        updateClientRole,
         regenerateClientCode,
         addForwardedNote,
       }}
