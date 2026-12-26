@@ -38,7 +38,7 @@ fi
 
 (
   cd "$DIR/backend"
-  exec "$DIR/backend/.venv/bin/uvicorn" app.main:app --reload --host "$HOST" --port "$API_PORT"
+  exec "$DIR/backend/.venv/bin/uvicorn" app.main:app --reload --reload-dir app --host "$HOST" --port "$API_PORT"
 ) &
 BACKEND_PID=$!
 
