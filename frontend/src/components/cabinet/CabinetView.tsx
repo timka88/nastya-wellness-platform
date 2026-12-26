@@ -1,4 +1,4 @@
-import { ShieldCheck } from 'lucide-react';
+import { RefreshCw, Send, ShieldCheck } from 'lucide-react';
 import { usePlatform } from '../../context/PlatformContext';
 import { formatRub } from '../../services/api';
 import { TelegramAuthGate } from './TelegramAuthGate';
@@ -6,7 +6,17 @@ import { LessonPlayer } from './LessonPlayer';
 import { CheckinCard } from './CheckinCard';
 
 export function CabinetView() {
-  const { isCabinetAuth, currentUserName, bookings, logoutCabinet, openDrawer } = usePlatform();
+  const {
+    isCabinetAuth,
+    currentUserName,
+    currentUserTelegram,
+    telegramLinked,
+    bookings,
+    logoutCabinet,
+    openDrawer,
+    refreshNow,
+    notify,
+  } = usePlatform();
 
   return (
     <main className="flex-1 view-enter">
@@ -18,17 +28,35 @@ export function CabinetView() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-line">
               <div>
                 <h1 className="text-3xl sm:text-4xl font-medium text-ink">
-                  Добро пожаловать, {currentUserName.split(' ')[0]}
+                  Добро пожаловать, {(currentUserName || 'Гость').split(' ')[0]}
                 </h1>
                 <p className="text-sm text-muted mt-1">
-                  Доступ «Семь утр января» активен до 25 марта 2027
+                  {currentUserTelegram ? `${currentUserTelegram} — ` : ''}
+                  личный кабинет синхронизирован с Telegram-ботом
                 </p>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                {telegramLinked && (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-tint text-ink text-xs font-medium border border-line">
+                    <Send className="w-3.5 h-3.5 text-accent" />
+                    <span>Telegram связан</span>
+                  </span>
+                )}
                 <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent-soft text-accent text-xs font-medium">
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>152-ФЗ подтверждено</span>
+                  <span>152-ФЗ</span>
                 </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void refreshNow();
+                    notify('Синхронизировано', 'Данные кабинета обновлены из базы.');
+                  }}
+                  aria-label="Обновить данные из базы"
+                  className="btn-secondary p-2"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                </button>
                 <button type="button" onClick={logoutCabinet} className="btn-secondary px-4 py-1.5 text-xs">
                   Выйти
                 </button>
@@ -54,20 +82,24 @@ export function CabinetView() {
                     </button>
                   </div>
                   <div className="flex flex-col gap-2.5 text-sm">
-                    {bookings.map((b) => (
-                      <div
-                        key={b.id}
-                        className="p-3 rounded-xl bg-ground border border-line flex items-start justify-between gap-3"
-                      >
-                        <div>
-                          <div className="font-medium text-ink text-sm">{b.title}</div>
-                          <div className="text-xs text-muted mt-0.5">{b.meta}</div>
+                    {bookings.length === 0 ? (
+                      <div className="text-xs text-muted py-2">Активных записей пока нет.</div>
+                    ) : (
+                      bookings.map((b) => (
+                        <div
+                          key={b.id}
+                          className="p-3 rounded-xl bg-ground border border-line flex items-start justify-between gap-3"
+                        >
+                          <div>
+                            <div className="font-medium text-ink text-sm">{b.title}</div>
+                            <div className="text-xs text-muted mt-0.5">{b.meta}</div>
+                          </div>
+                          <div className="text-xs font-medium tabular text-accent shrink-0">
+                            {formatRub(b.amount)}
+                          </div>
                         </div>
-                        <div className="text-xs font-medium tabular text-accent shrink-0">
-                          {formatRub(b.amount)}
-                        </div>
-                      </div>
-                    ))}
+                      ))
+                    )}
                   </div>
                 </div>
               </div>

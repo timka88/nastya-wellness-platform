@@ -3,7 +3,7 @@ import logging
 import os
 import httpx
 from aiogram import Bot, Dispatcher, F
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from dotenv import load_dotenv
 
@@ -23,8 +23,9 @@ dp = Dispatcher()
 def main_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="Принять 152-ФЗ и получить код доступа", callback_data="consent_and_code")],
+            [InlineKeyboardButton(text="Мой кабинет (прогресс и записи)", callback_data="my_cabinet")],
             [InlineKeyboardButton(text="Отправить чек-ин (энергия 1–5)", callback_data="start_checkin")],
+            [InlineKeyboardButton(text="Получить 6-значный код входа", callback_data="consent_and_code")],
             [InlineKeyboardButton(text="Памятка на интенсив 24 января", callback_data="event_info")],
         ]
     )
@@ -41,20 +42,20 @@ def energy_keyboard() -> InlineKeyboardMarkup:
     )
 
 
-async def sync_telegram_user(user) -> dict | None:
+def _user_payload(user) -> dict:
     handle = f"@{user.username}" if user.username else f"@tg_{user.id}"
-    full_name = user.full_name or "Клиент"
+    return {
+        "telegram": handle,
+        "name": user.full_name or "Клиент",
+        "telegram_user_id": user.id,
+        "consent_152fz": True,
+    }
+
+
+async def sync_telegram_user(user) -> dict | None:
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
-            resp = await client.post(
-                f"{API_BASE_URL}/api/auth/request-code",
-                json={
-                    "telegram": handle,
-                    "name": full_name,
-                    "telegram_user_id": user.id,
-                    "consent_152fz": True,
-                },
-            )
+            resp = await client.post(f"{API_BASE_URL}/api/auth/request-code", json=_user_payload(user))
             resp.raise_for_status()
             return resp.json()
     except Exception as exc:
@@ -63,28 +64,85 @@ async def sync_telegram_user(user) -> dict | None:
 
 
 @dp.message(CommandStart())
-async def cmd_start(message: Message) -> None:
-    # Сразу привязываем telegram_user_id к @username в SQLite, чтобы приходили уведомления о записях с сайта
+async def cmd_start(message: Message, command: CommandObject) -> None:
+    args = (command.args or "").strip()
+
+    # 1. Вход в ЛК на сайте в 1 клик через deep-link (?start=login_<token>)
+    if args.startswith("login_"):
+        token = args.removeprefix("login_")
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.post(
+                    f"{API_BASE_URL}/api/auth/telegram-session/{token}/confirm",
+                    json=_user_payload(message.from_user),
+                )
+                if resp.status_code == 200:
+                    await message.answer(
+                        "Вход в личный кабинет подтверждён!\n\n"
+                        "Вернитесь на вкладку сайта — кабинет уже открыт и синхронизирован с этим ботом.",
+                        reply_markup=main_keyboard(),
+                    )
+                    return
+        except Exception as exc:
+            logging.warning("Telegram login confirm failed: %s", exc)
+
+    # 2. Обычный /start — привязка Telegram ID к профилю в SQLite
     await sync_telegram_user(message.from_user)
     await message.answer(
         "Привет! Это клиентский бот проекта «Настя и соавтор».\n\n"
-        "Я привязал ваш Telegram к платформе — теперь подтверждения записей с сайта будут приходить прямо сюда.\n"
-        "Через кнопки ниже можно получить код для закрытого кабинета или отправить чек-ин после практики.",
+        "Ваш Telegram синхронизирован с личным кабинетом на сайте: все записи, прогресс уроков и чек-ины обновляются в обе стороны.",
         reply_markup=main_keyboard(),
     )
+
+
+@dp.callback_query(F.data == "my_cabinet")
+async def handle_my_cabinet(callback: CallbackQuery) -> None:
+    data = await sync_telegram_user(callback.from_user)
+    if not data:
+        await callback.message.answer("Сервер сейчас недоступен.")
+        await callback.answer()
+        return
+
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        resp = await client.get(f"{API_BASE_URL}/api/cabinet/{data['client_id']}")
+        resp.raise_for_status()
+        cab = resp.json()
+
+    lessons = cab.get("lessons", [])
+    done = sum(1 for l in lessons if l.get("completed"))
+    bookings = cab.get("bookings", [])
+    checkins = cab.get("checkins", [])
+
+    lines = [
+        f"<b>Личный кабинет: {cab['client']['name']}</b>",
+        f"Пройдено уроков: {done} из {len(lessons)}",
+    ]
+    if bookings:
+        lines.append("\n<b>Активные записи и доступы:</b>")
+        for b in bookings[:5]:
+            lines.append(f"• {b['title']} ({b['meta']})")
+    else:
+        lines.append("\nЗаписей пока нет.")
+
+    if checkins:
+        last = checkins[0]
+        lines.append(f"\n<b>Последний чек-ин ({last['date']}):</b> энергия {last['energy']}/5 — {last['body']}")
+
+    await callback.message.answer("\n".join(lines), parse_mode="HTML")
+    await callback.answer()
 
 
 @dp.callback_query(F.data == "consent_and_code")
 async def handle_consent_and_code(callback: CallbackQuery) -> None:
     data = await sync_telegram_user(callback.from_user)
     if not data:
-        await callback.message.answer("Не удалось связаться с сервером платформы. Проверь, запущен ли бэкенд.")
+        await callback.message.answer("Не удалось связаться с сервером платформы.")
         await callback.answer()
         return
 
     await callback.message.answer(
-        f"Согласие на обработку данных по 152-ФЗ зафиксировано.\n"
-        f"Ваш одноразовый код для входа в закрытый кабинет: `{data['code']}`",
+        f"Согласие 152-ФЗ зафиксировано.\n"
+        f"Ваш 6-значный код для входа в личный кабинет: `{data['code']}`",
         parse_mode="Markdown",
     )
     await callback.answer("Код сформирован")
@@ -119,7 +177,9 @@ async def handle_energy_pick(callback: CallbackQuery) -> None:
             },
         )
 
-    await callback.message.answer(f"Чек-ин (энергия {energy}/5) сохранён в вашей карточке.")
+    await callback.message.answer(
+        f"Чек-ин (энергия {energy}/5) сохранён — он автоматически появится в личном кабинете на сайте и в CRM."
+    )
     await callback.answer("Сохранено")
 
 

@@ -10,7 +10,7 @@ const BODY_OPTIONS = [
 ];
 
 export function CheckinCard() {
-  const { submitCheckin } = usePlatform();
+  const { submitCheckin, cabinetCheckins } = usePlatform();
   const [energy, setEnergy] = useState(4);
   const [body, setBody] = useState(BODY_OPTIONS[0]);
   const [note, setNote] = useState('');
@@ -25,7 +25,7 @@ export function CheckinCard() {
     <div className="bg-surface border border-line rounded-2xl p-5 sm:p-6">
       <h3 className="text-2xl font-medium text-ink">Чек-ин после практики</h3>
       <p className="text-xs text-muted mt-1 mb-4">
-        Отметка сразу попадёт в вашу карточку в CRM Насти для корректировки нагрузки.
+        Синхронизируется в обе стороны с Telegram-ботом и сразу виден в CRM Насти.
       </p>
 
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
@@ -78,7 +78,7 @@ export function CheckinCard() {
             value={note}
             onChange={(e) => setNote(e.target.value)}
             placeholder="Например: стало легче дышать на выдохе"
-            className="w-full px-3 py-2 rounded-lg border border-line bg-ground text-sm text-ink resize-none"
+            className="w-full px-3 py-2 rounded-lg border border-line bg-ground text-sm text-ink resize-none placeholder:text-muted/60"
           />
         </div>
 
@@ -90,6 +90,22 @@ export function CheckinCard() {
           <span>Сохранить чек-ин</span>
         </button>
       </form>
+
+      {cabinetCheckins.length > 0 && (
+        <div className="mt-5 pt-4 border-t border-line flex flex-col gap-2">
+          <div className="text-xs font-medium text-muted">Последние чек-ины (сайт и Telegram)</div>
+          {cabinetCheckins.slice(0, 3).map((ch) => (
+            <div key={ch.id} className="p-2.5 rounded-lg bg-ground border border-line text-xs">
+              <div className="flex items-center justify-between text-muted mb-0.5">
+                <span className="tabular">{ch.date}</span>
+                <span className="font-medium text-ink tabular">Энергия {ch.energy}/5</span>
+              </div>
+              <div className="text-ink font-medium">{ch.body}</div>
+              {ch.note && <div className="text-muted mt-0.5">{ch.note}</div>}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

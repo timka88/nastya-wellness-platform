@@ -1,10 +1,35 @@
 import json
 import logging
+import os
 import urllib.request
 from .config import settings
 
 logger = logging.getLogger(__name__)
 TG_HOST = "api.telegram.org"
+_cached_bot_username: str | None = None
+
+
+def get_bot_username() -> str:
+    """Автоматически определяет username бота через Telegram getMe API или .env."""
+    global _cached_bot_username
+    if _cached_bot_username:
+        return _cached_bot_username
+
+    env_name = os.getenv("VITE_TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
+    token = (settings.telegram_bot_token or "").strip()
+    if token:
+        endpoint = f"https://{TG_HOST}/bot{token}/getMe"
+        try:
+            with urllib.request.urlopen(endpoint, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                username = data.get("result", {}).get("username")
+                if username:
+                    _cached_bot_username = username
+                    return username
+        except Exception as exc:
+            logger.warning("Telegram getMe failed: %s", exc)
+
+    return env_name or "nastya_wellness_bot"
 
 
 def send_telegram_message(chat_id: int | None, text: str) -> bool:

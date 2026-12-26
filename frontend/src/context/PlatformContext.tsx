@@ -15,6 +15,7 @@ import {
 import type {
   AppMode,
   BookingRecord,
+  CheckinEntry,
   ClientProfile,
   DrawerState,
   FormatItem,
@@ -27,21 +28,30 @@ interface PersistedSlice {
   schedule: ScheduleSlot[];
   lessons: Lesson[];
   bookings: BookingRecord[];
+  cabinetCheckins: CheckinEntry[];
   clients: ClientProfile[];
   isCabinetAuth: boolean;
   currentClientId: number | null;
   currentUserName: string;
   currentUserTelegram: string;
+  telegramLinked: boolean;
+}
+
+interface TelegramLoginStart {
+  token: string;
+  botUsername: string;
 }
 
 interface PlatformContextValue {
   mode: AppMode;
   setMode: (mode: AppMode) => void;
   apiConnected: boolean;
+  telegramLinked: boolean;
   formats: FormatItem[];
   schedule: ScheduleSlot[];
   lessons: Lesson[];
   bookings: BookingRecord[];
+  cabinetCheckins: CheckinEntry[];
   clients: ClientProfile[];
   isCabinetAuth: boolean;
   currentUserName: string;
@@ -52,7 +62,10 @@ interface PlatformContextValue {
   openDrawer: (mode: 'booking' | 'payment', scheduleId?: string) => void;
   closeDrawer: () => void;
   notify: (title: string, subtitle?: string) => void;
+  refreshNow: () => Promise<void>;
   requestNewBotCode: () => string;
+  startTelegramLogin: () => Promise<TelegramLoginStart | null>;
+  pollTelegramLogin: (token: string) => Promise<boolean>;
   loginCabinet: (name: string, code?: string) => Promise<boolean>;
   logoutCabinet: () => void;
   toggleLessonComplete: (lessonId: string) => void;
@@ -70,11 +83,13 @@ const DEFAULT_PERSISTED: PersistedSlice = {
   schedule: INITIAL_SCHEDULE,
   lessons: INITIAL_LESSONS,
   bookings: INITIAL_BOOKINGS,
+  cabinetCheckins: [],
   clients: INITIAL_CLIENTS,
   isCabinetAuth: false,
   currentClientId: null,
   currentUserName: '',
   currentUserTelegram: '',
+  telegramLinked: false,
 };
 
 export function PlatformProvider({ children }: { children: React.ReactNode }) {
@@ -106,24 +121,52 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
 
   const syncCabinetFromBackend = useCallback(async (clientId: number) => {
     const cab = await apiRequest<{
-      client: { id: number; name: string; telegram: string };
+      client: { id: number; name: string; telegram: string; telegramLinked?: boolean };
       lessons: Lesson[];
       bookings: BookingRecord[];
+      checkins?: CheckinEntry[];
     }>(`/api/cabinet/${clientId}`);
     if (cab) {
+      setApiConnected(true);
       setPersisted((prev) => ({
         ...prev,
         lessons: cab.lessons,
         bookings: cab.bookings.map((b) => ({ ...b, id: String(b.id) })),
+        cabinetCheckins: (cab.checkins || []).map((ch) => ({ ...ch, id: String(ch.id) })),
         currentUserName: cab.client.name,
         currentUserTelegram: cab.client.telegram,
+        telegramLinked: Boolean(cab.client.telegramLinked),
       }));
     }
   }, []);
 
+  const refreshNow = useCallback(async () => {
+    await syncFromBackend();
+    if (persisted.currentClientId) {
+      await syncCabinetFromBackend(persisted.currentClientId);
+    }
+  }, [syncFromBackend, syncCabinetFromBackend, persisted.currentClientId]);
+
   useEffect(() => {
     void syncFromBackend();
   }, [syncFromBackend]);
+
+  // Автосинхронизация между Telegram-ботом и ЛК/CRM каждые 4 секунды
+  useEffect(() => {
+    if (mode !== 'cabinet' && mode !== 'crm') return;
+    if (mode === 'cabinet' && !persisted.currentClientId) return;
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (mode === 'cabinet' && persisted.currentClientId) {
+        void syncCabinetFromBackend(persisted.currentClientId);
+      } else if (mode === 'crm') {
+        void syncFromBackend();
+      }
+    }, 4000);
+
+    return () => window.clearInterval(timer);
+  }, [mode, persisted.currentClientId, syncCabinetFromBackend, syncFromBackend]);
 
   useEffect(() => {
     savePersistedState(persisted);
@@ -159,8 +202,44 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const requestNewBotCode = () => {
     const code = generateBotCode();
     setActiveBotCode(code);
-    notify('Код доступа', `Для реального кода нажми «Получить код» в Telegram-боте (демо-код: ${code}).`);
+    notify('Код доступа', `Нажми «Получить 6-значный код входа» в Telegram-боте.`);
     return code;
+  };
+
+  const startTelegramLogin = async (): Promise<TelegramLoginStart | null> => {
+    const res = await apiRequest<{ token: string; bot_username: string }>('/api/auth/telegram-session', {
+      method: 'POST',
+    });
+    if (!res) {
+      notify('Бэкенд недоступен', 'Запусти start.command, чтобы работал вход через Telegram.');
+      return null;
+    }
+    setApiConnected(true);
+    return { token: res.token, botUsername: res.bot_username };
+  };
+
+  const pollTelegramLogin = async (token: string): Promise<boolean> => {
+    const res = await apiRequest<{
+      status: 'pending' | 'confirmed';
+      client?: { id: number; name: string; telegram: string };
+    }>(`/api/auth/telegram-session/${token}`);
+
+    if (res?.status === 'confirmed' && res.client) {
+      setApiConnected(true);
+      setPersisted((prev) => ({
+        ...prev,
+        isCabinetAuth: true,
+        currentClientId: res.client!.id,
+        currentUserName: res.client!.name,
+        currentUserTelegram: res.client!.telegram,
+        telegramLinked: true,
+      }));
+      await syncCabinetFromBackend(res.client.id);
+      await syncFromBackend();
+      notify('Вход через Telegram выполнен', `Синхронизация с ${res.client.telegram} активна.`);
+      return true;
+    }
+    return false;
   };
 
   const loginCabinet = async (name: string, code?: string): Promise<boolean> => {
@@ -182,7 +261,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           currentUserTelegram: res.client.telegram,
         }));
         await syncCabinetFromBackend(res.client.id);
-        notify('Вход выполнен (SQLite)', 'Закрытый кабинет синхронизирован с базой данных.');
+        notify('Вход выполнен', 'Закрытый кабинет синхронизирован с базой данных.');
         return true;
       }
       if (apiConnected) {
@@ -201,14 +280,22 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logoutCabinet = () => {
-    setPersisted((prev) => ({ ...prev, isCabinetAuth: false, currentClientId: null }));
+    setPersisted((prev) => ({
+      ...prev,
+      isCabinetAuth: false,
+      currentClientId: null,
+      telegramLinked: false,
+    }));
   };
 
   const toggleLessonComplete = (lessonId: string) => {
     if (persisted.currentClientId) {
       void apiRequest(`/api/cabinet/${persisted.currentClientId}/lessons/${lessonId}/toggle`, {
         method: 'POST',
-      }).then(() => syncFromBackend());
+      }).then(() => {
+        void syncFromBackend();
+        if (persisted.currentClientId) void syncCabinetFromBackend(persisted.currentClientId);
+      });
     }
     setPersisted((prev) => {
       const updatedLessons = prev.lessons.map((l) =>
@@ -235,14 +322,25 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         note: note.trim(),
       }),
     }).then((res) => {
-      if (res) void syncFromBackend();
+      if (res) {
+        void syncFromBackend();
+        if (persisted.currentClientId) void syncCabinetFromBackend(persisted.currentClientId);
+      }
     });
 
     const now = new Date();
     const hh = now.getHours().toString().padStart(2, '0');
     const mm = now.getMinutes().toString().padStart(2, '0');
+    const newEntry: CheckinEntry = {
+      id: `ch-${Date.now()}`,
+      date: `Сегодня, ${hh}:${mm}`,
+      energy,
+      body,
+      note: note.trim(),
+    };
     setPersisted((prev) => ({
       ...prev,
+      cabinetCheckins: [newEntry, ...prev.cabinetCheckins],
       clients: prev.clients.map((c) => {
         if (String(c.id) !== String(clientId)) return c;
         return {
@@ -250,20 +348,11 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           lastEnergy: energy,
           status: energy <= 2 ? 'attention' : c.status,
           statusLabel: energy <= 2 ? 'Нужен контакт' : c.statusLabel,
-          checkins: [
-            {
-              id: `ch-${Date.now()}`,
-              date: `Сегодня, ${hh}:${mm}`,
-              energy,
-              body,
-              note: note.trim(),
-            },
-            ...c.checkins,
-          ],
+          checkins: [newEntry, ...c.checkins],
         };
       }),
     }));
-    notify('Чек-ин сохранён', 'Данные записаны в базу и отображаются в CRM.');
+    notify('Чек-ин сохранён', 'Данные синхронизированы с CRM и Telegram-ботом.');
   };
 
   const confirmBooking = (slotId: string, name: string, telegram: string) => {
@@ -287,9 +376,10 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       if (res) {
         setApiConnected(true);
         void syncFromBackend();
+        if (persisted.currentClientId) void syncCabinetFromBackend(persisted.currentClientId);
         const tgNote = res.notified_telegram
           ? 'Подтверждение отправлено в Telegram!'
-          : 'Запись сохранена в SQLite. Нажми /start в боте, чтобы получать уведомления в Telegram.';
+          : 'Запись сохранена в базе. Войди через Telegram-бот, чтобы получать уведомления.';
         notify('Запись подтверждена', tgNote);
       } else {
         notify('Запись подтверждена (локально)', `${slot.title} (${slot.date}).`);
@@ -365,7 +455,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     });
     if (res) {
       await syncFromBackend();
-      notify('Клиент добавлен в SQLite', `${res.name} сохранён в базе CRM.`);
+      notify('Клиент добавлен в базу', `${res.name} сохранён в CRM.`);
       return String(res.id);
     }
 
@@ -435,10 +525,12 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         mode,
         setMode,
         apiConnected,
+        telegramLinked: persisted.telegramLinked,
         formats: INITIAL_FORMATS,
         schedule: persisted.schedule,
         lessons: persisted.lessons,
         bookings: persisted.bookings,
+        cabinetCheckins: persisted.cabinetCheckins,
         clients: persisted.clients,
         isCabinetAuth: persisted.isCabinetAuth,
         currentUserName: persisted.currentUserName,
@@ -449,7 +541,10 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         openDrawer,
         closeDrawer,
         notify,
+        refreshNow,
         requestNewBotCode,
+        startTelegramLogin,
+        pollTelegramLogin,
         loginCabinet,
         logoutCabinet,
         toggleLessonComplete,

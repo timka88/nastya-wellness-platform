@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import Booking, Checkin, Client, Lesson, LessonProgress
 from ..schemas import CheckinCreateRequest
+from ..telegram_notify import send_telegram_message
 
 router = APIRouter(prefix="/api/cabinet", tags=["cabinet"])
 
@@ -24,9 +25,21 @@ def get_cabinet(client_id: int, db: Session = Depends(get_db)):
         .order_by(Booking.created_at.desc())
         .all()
     )
+    checkins = (
+        db.query(Checkin)
+        .filter(Checkin.client_id == client_id)
+        .order_by(Checkin.created_at.desc())
+        .limit(10)
+        .all()
+    )
 
     return {
-        "client": {"id": client.id, "name": client.name, "telegram": client.telegram},
+        "client": {
+            "id": client.id,
+            "name": client.name,
+            "telegram": client.telegram,
+            "telegramLinked": bool(client.telegram_user_id),
+        },
         "lessons": [
             {
                 "id": l.id,
@@ -42,6 +55,16 @@ def get_cabinet(client_id: int, db: Session = Depends(get_db)):
         "bookings": [
             {"id": b.id, "title": b.title, "meta": b.meta, "amount": b.amount, "kind": b.kind}
             for b in bookings
+        ],
+        "checkins": [
+            {
+                "id": ch.id,
+                "date": ch.created_at.strftime("%d.%m %H:%M"),
+                "energy": ch.energy,
+                "body": ch.body_state,
+                "note": ch.note,
+            }
+            for ch in checkins
         ],
     }
 
@@ -79,4 +102,13 @@ def create_checkin(payload: CheckinCreateRequest, db: Session = Depends(get_db))
         client.status = "attention"
     db.add(checkin)
     db.commit()
+
+    # Если чек-ин пришёл с сайта, дублируем короткое подтверждение в Telegram
+    if payload.body_state != "Отправлено через Telegram-бот":
+        send_telegram_message(
+            client.telegram_user_id,
+            f"<b>Чек-ин с сайта сохранён</b>\nЭнергия: {payload.energy}/5\nСостояние: {payload.body_state}"
+            + (f"\nЗаметка: {payload.note.strip()}" if payload.note.strip() else ""),
+        )
+
     return {"status": "saved", "checkin_id": checkin.id}
