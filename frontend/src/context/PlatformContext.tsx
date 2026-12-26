@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
   INITIAL_BOOKINGS,
   INITIAL_CLIENTS,
@@ -7,6 +7,7 @@ import {
   INITIAL_SCHEDULE,
 } from '../data/mockData';
 import {
+  apiRequest,
   generateBotCode,
   loadPersistedState,
   savePersistedState,
@@ -28,6 +29,7 @@ interface PersistedSlice {
   bookings: BookingRecord[];
   clients: ClientProfile[];
   isCabinetAuth: boolean;
+  currentClientId: number | null;
   currentUserName: string;
   currentUserTelegram: string;
 }
@@ -35,6 +37,7 @@ interface PersistedSlice {
 interface PlatformContextValue {
   mode: AppMode;
   setMode: (mode: AppMode) => void;
+  apiConnected: boolean;
   formats: FormatItem[];
   schedule: ScheduleSlot[];
   lessons: Lesson[];
@@ -50,13 +53,13 @@ interface PlatformContextValue {
   closeDrawer: () => void;
   notify: (title: string, subtitle?: string) => void;
   requestNewBotCode: () => string;
-  loginCabinet: (name: string) => void;
+  loginCabinet: (name: string, code?: string) => Promise<boolean>;
   logoutCabinet: () => void;
   toggleLessonComplete: (lessonId: string) => void;
   submitCheckin: (energy: number, body: string, note: string) => void;
   confirmBooking: (slotId: string, name: string, telegram: string) => void;
   confirmPayment: (method: string, email: string) => void;
-  addClient: (name: string, telegram: string, format: string) => string;
+  addClient: (name: string, telegram: string, format: string) => Promise<string>;
   regenerateClientCode: (clientId: string) => void;
   addForwardedNote: (clientId: string, text: string) => void;
 }
@@ -69,18 +72,58 @@ const DEFAULT_PERSISTED: PersistedSlice = {
   bookings: INITIAL_BOOKINGS,
   clients: INITIAL_CLIENTS,
   isCabinetAuth: false,
-  currentUserName: 'Алина Соколова',
-  currentUserTelegram: '@alina_sok',
+  currentClientId: null,
+  currentUserName: '',
+  currentUserTelegram: '',
 };
 
 export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [persisted, setPersisted] = useState<PersistedSlice>(() =>
     loadPersistedState(DEFAULT_PERSISTED)
   );
+  const [apiConnected, setApiConnected] = useState(false);
   const [mode, setModeState] = useState<AppMode>('site');
   const [activeBotCode, setActiveBotCode] = useState('482910');
   const [drawer, setDrawer] = useState<DrawerState>({ open: false, mode: 'booking' });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const syncFromBackend = useCallback(async () => {
+    const [remoteSchedule, remoteClients] = await Promise.all([
+      apiRequest<ScheduleSlot[]>('/api/schedule'),
+      apiRequest<ClientProfile[]>('/api/crm/clients'),
+    ]);
+    if (remoteSchedule || remoteClients) {
+      setApiConnected(true);
+      setPersisted((prev) => ({
+        ...prev,
+        schedule: remoteSchedule || prev.schedule,
+        clients: remoteClients
+          ? remoteClients.map((c) => ({ ...c, id: String(c.id) }))
+          : prev.clients,
+      }));
+    }
+  }, []);
+
+  const syncCabinetFromBackend = useCallback(async (clientId: number) => {
+    const cab = await apiRequest<{
+      client: { id: number; name: string; telegram: string };
+      lessons: Lesson[];
+      bookings: BookingRecord[];
+    }>(`/api/cabinet/${clientId}`);
+    if (cab) {
+      setPersisted((prev) => ({
+        ...prev,
+        lessons: cab.lessons,
+        bookings: cab.bookings.map((b) => ({ ...b, id: String(b.id) })),
+        currentUserName: cab.client.name,
+        currentUserTelegram: cab.client.telegram,
+      }));
+    }
+  }, []);
+
+  useEffect(() => {
+    void syncFromBackend();
+  }, [syncFromBackend]);
 
   useEffect(() => {
     savePersistedState(persisted);
@@ -89,6 +132,12 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const setMode = (next: AppMode) => {
     setModeState(next);
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    if (next === 'crm' || next === 'site') {
+      void syncFromBackend();
+    }
+    if (next === 'cabinet' && persisted.currentClientId) {
+      void syncCabinetFromBackend(persisted.currentClientId);
+    }
   };
 
   const notify = (title: string, subtitle?: string) => {
@@ -96,7 +145,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     setToasts((prev) => [...prev, { id, title, subtitle }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((item) => item.id !== id));
-    }, 3800);
+    }, 4200);
   };
 
   const openDrawer = (drawerMode: 'booking' | 'payment', scheduleId?: string) => {
@@ -110,45 +159,92 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const requestNewBotCode = () => {
     const code = generateBotCode();
     setActiveBotCode(code);
-    notify('Код отправлен в Telegram', `Одноразовый код: ${code}`);
+    notify('Код доступа', `Для реального кода нажми «Получить код» в Telegram-боте (демо-код: ${code}).`);
     return code;
   };
 
-  const loginCabinet = (name: string) => {
+  const loginCabinet = async (name: string, code?: string): Promise<boolean> => {
+    if (code) {
+      const res = await apiRequest<{
+        authenticated: boolean;
+        client: { id: number; name: string; telegram: string };
+      }>('/api/auth/verify', {
+        method: 'POST',
+        body: JSON.stringify({ code: code.trim(), consent_152fz: true }),
+      });
+      if (res?.authenticated) {
+        setApiConnected(true);
+        setPersisted((prev) => ({
+          ...prev,
+          isCabinetAuth: true,
+          currentClientId: res.client.id,
+          currentUserName: name.trim() || res.client.name,
+          currentUserTelegram: res.client.telegram,
+        }));
+        await syncCabinetFromBackend(res.client.id);
+        notify('Вход выполнен (SQLite)', 'Закрытый кабинет синхронизирован с базой данных.');
+        return true;
+      }
+      if (apiConnected) {
+        notify('Код не найден', 'Проверь 6-значный код из Telegram-бота или из вкладки CRM.');
+        return false;
+      }
+    }
+
     setPersisted((prev) => ({
       ...prev,
       isCabinetAuth: true,
-      currentUserName: name.trim() || prev.currentUserName,
+      currentUserName: name.trim() || 'Гость',
     }));
     notify('Вход выполнен', 'Закрытый кабинет и видеоуроки открыты.');
+    return true;
   };
 
   const logoutCabinet = () => {
-    setPersisted((prev) => ({ ...prev, isCabinetAuth: false }));
+    setPersisted((prev) => ({ ...prev, isCabinetAuth: false, currentClientId: null }));
   };
 
   const toggleLessonComplete = (lessonId: string) => {
+    if (persisted.currentClientId) {
+      void apiRequest(`/api/cabinet/${persisted.currentClientId}/lessons/${lessonId}/toggle`, {
+        method: 'POST',
+      }).then(() => syncFromBackend());
+    }
     setPersisted((prev) => {
       const updatedLessons = prev.lessons.map((l) =>
         l.id === lessonId ? { ...l, completed: !l.completed } : l
       );
       const done = updatedLessons.filter((l) => l.completed).length;
       const updatedClients = prev.clients.map((c) =>
-        c.id === 'c1' ? { ...c, lessonsDone: `${done} / ${updatedLessons.length}` } : c
+        String(c.id) === String(prev.currentClientId || '1')
+          ? { ...c, lessonsDone: `${done} / ${updatedLessons.length}` }
+          : c
       );
       return { ...prev, lessons: updatedLessons, clients: updatedClients };
     });
   };
 
   const submitCheckin = (energy: number, body: string, note: string) => {
+    const clientId = persisted.currentClientId || 1;
+    void apiRequest('/api/cabinet/checkins', {
+      method: 'POST',
+      body: JSON.stringify({
+        client_id: clientId,
+        energy,
+        body_state: body,
+        note: note.trim(),
+      }),
+    }).then((res) => {
+      if (res) void syncFromBackend();
+    });
+
     const now = new Date();
     const hh = now.getHours().toString().padStart(2, '0');
     const mm = now.getMinutes().toString().padStart(2, '0');
-
     setPersisted((prev) => ({
       ...prev,
       clients: prev.clients.map((c) => {
-        if (c.id !== 'c1') return c;
+        if (String(c.id) !== String(clientId)) return c;
         return {
           ...c,
           lastEnergy: energy,
@@ -167,17 +263,41 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         };
       }),
     }));
-    notify('Чек-ин сохранён', 'Данные сразу обновились в CRM-карточке клиента.');
+    notify('Чек-ин сохранён', 'Данные записаны в базу и отображаются в CRM.');
   };
 
   const confirmBooking = (slotId: string, name: string, telegram: string) => {
     const slot = persisted.schedule.find((s) => s.id === slotId);
     if (!slot || slot.seatsLeft <= 0) return;
 
+    void apiRequest<{
+      status: string;
+      client_id: number;
+      seats_left: number;
+      notified_telegram: boolean;
+    }>('/api/bookings', {
+      method: 'POST',
+      body: JSON.stringify({
+        slot_id: slotId,
+        name: name.trim(),
+        telegram: telegram.trim(),
+        consent_152fz: true,
+      }),
+    }).then((res) => {
+      if (res) {
+        setApiConnected(true);
+        void syncFromBackend();
+        const tgNote = res.notified_telegram
+          ? 'Подтверждение отправлено в Telegram!'
+          : 'Запись сохранена в SQLite. Нажми /start в боте, чтобы получать уведомления в Telegram.';
+        notify('Запись подтверждена', tgNote);
+      } else {
+        notify('Запись подтверждена (локально)', `${slot.title} (${slot.date}).`);
+      }
+    });
+
     setPersisted((prev) => ({
       ...prev,
-      currentUserName: name.trim() || prev.currentUserName,
-      currentUserTelegram: telegram.trim() || prev.currentUserTelegram,
       schedule: prev.schedule.map((s) =>
         s.id === slotId ? { ...s, seatsLeft: Math.max(0, s.seatsLeft - 1) } : s
       ),
@@ -191,52 +311,64 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         },
         ...prev.bookings,
       ],
-      clients: prev.clients.map((c) =>
-        c.id === 'c1'
-          ? {
-              ...c,
-              totalPaid: c.totalPaid + slot.price,
-              bookings: [`${slot.title} (${slot.date})`, ...c.bookings],
-            }
-          : c
-      ),
     }));
     closeDrawer();
-    notify('Запись подтверждена', `${slot.title} (${slot.date}). Данные добавлены в Кабинет и CRM.`);
   };
 
   const confirmPayment = (method: string, email: string) => {
-    const receiptNum = `2027-${Math.floor(1000 + Math.random() * 9000)}`;
-    setPersisted((prev) => ({
-      ...prev,
-      isCabinetAuth: true,
-      bookings: [
-        {
-          id: `p-${Date.now()}`,
-          title: 'Семь утр января: мобильность и дыхание',
-          meta: `Оплачено (${method}), чек НПД № ${receiptNum} на ${email}`,
-          amount: 2900,
-          kind: 'payment',
-        },
-        ...prev.bookings,
-      ],
-      clients: prev.clients.map((c) =>
-        c.id === 'c1'
-          ? {
-              ...c,
-              totalPaid: c.totalPaid + 2900,
-              status: 'active',
-              statusLabel: 'Активный доступ',
-            }
-          : c
-      ),
-    }));
+    const cleanName = persisted.currentUserName || 'Новый участник';
+    const cleanTg = persisted.currentUserTelegram || `@user_${Math.floor(1000 + Math.random() * 9000)}`;
+
+    void apiRequest<{
+      receipt_number: string;
+      access_code: string;
+      client_id: number;
+      notified_telegram: boolean;
+    }>('/api/payments/self-employed', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: cleanName,
+        telegram: cleanTg,
+        email,
+        method,
+      }),
+    }).then(async (res) => {
+      if (res) {
+        setApiConnected(true);
+        setActiveBotCode(res.access_code);
+        setPersisted((prev) => ({
+          ...prev,
+          isCabinetAuth: true,
+          currentClientId: res.client_id,
+        }));
+        await syncFromBackend();
+        await syncCabinetFromBackend(res.client_id);
+        notify(
+          'Оплата сохранена в базе',
+          `Чек НПД № ${res.receipt_number}. Код доступа: ${res.access_code}${
+            res.notified_telegram ? ' (отправлен в Telegram)' : ''
+          }`
+        );
+      } else {
+        notify('Оплата прошла успешно', 'Доступ к закрытому кабинету открыт.');
+      }
+    });
+
     closeDrawer();
     setMode('cabinet');
-    notify('Оплата прошла успешно', `Чек НПД № ${receiptNum} сформирован. Доступ открыт.`);
   };
 
-  const addClient = (name: string, telegram: string, format: string) => {
+  const addClient = async (name: string, telegram: string, format: string): Promise<string> => {
+    const res = await apiRequest<ClientProfile>('/api/crm/clients', {
+      method: 'POST',
+      body: JSON.stringify({ name: name.trim(), telegram: telegram.trim(), format }),
+    });
+    if (res) {
+      await syncFromBackend();
+      notify('Клиент добавлен в SQLite', `${res.name} сохранён в базе CRM.`);
+      return String(res.id);
+    }
+
     const id = `c-${Date.now()}`;
     const cleanTg = telegram.startsWith('@') ? telegram : `@${telegram}`;
     const newClient: ClientProfile = {
@@ -261,25 +393,29 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   };
 
   const regenerateClientCode = (clientId: string) => {
-    const fresh = generateBotCode();
-    let targetName = '';
-    setPersisted((prev) => ({
-      ...prev,
-      clients: prev.clients.map((c) => {
-        if (c.id !== clientId) return c;
-        targetName = c.name;
-        return { ...c, botCode: fresh };
-      }),
-    }));
-    notify('Новый код создан', `Код ${fresh} для ${targetName || 'клиента'} готов к отправке в бот.`);
+    void apiRequest<{ client_id: number; botCode: string }>(
+      `/api/crm/clients/${clientId}/regenerate-code`,
+      { method: 'POST' }
+    ).then((res) => {
+      if (res) {
+        void syncFromBackend();
+        notify('Новый код сохранён', `Код ${res.botCode} обновлён в базе.`);
+      }
+    });
   };
 
   const addForwardedNote = (clientId: string, text: string) => {
     if (!text.trim()) return;
+    void apiRequest(`/api/crm/clients/${clientId}/notes`, {
+      method: 'POST',
+      body: JSON.stringify({ text: text.trim() }),
+    }).then((res) => {
+      if (res) void syncFromBackend();
+    });
     setPersisted((prev) => ({
       ...prev,
       clients: prev.clients.map((c) =>
-        c.id === clientId
+        String(c.id) === String(clientId)
           ? {
               ...c,
               forwardedNotes: [
@@ -298,6 +434,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       value={{
         mode,
         setMode,
+        apiConnected,
         formats: INITIAL_FORMATS,
         schedule: persisted.schedule,
         lessons: persisted.lessons,

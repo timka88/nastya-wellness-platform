@@ -7,11 +7,14 @@ from aiogram.filters import Command, CommandStart
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from dotenv import load_dotenv
 
+load_dotenv("../.env")
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
 
-BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
-API_BASE_URL = os.getenv("BACKEND_API_URL", "http://localhost:8000").rstrip("/")
+BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+API_HOST = os.getenv("BACKEND_API_HOST", "127.0.0.1")
+API_PORT = os.getenv("BACKEND_API_PORT", "8000")
+API_BASE_URL = os.getenv("BACKEND_API_URL", f"http://{API_HOST}:{API_PORT}").rstrip("/")
 ADMIN_TELEGRAM_ID = int(os.getenv("ADMIN_TELEGRAM_ID", "0") or "0")
 
 dp = Dispatcher()
@@ -38,35 +41,46 @@ def energy_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+async def sync_telegram_user(user) -> dict | None:
+    handle = f"@{user.username}" if user.username else f"@tg_{user.id}"
+    full_name = user.full_name or "Клиент"
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(
+                f"{API_BASE_URL}/api/auth/request-code",
+                json={
+                    "telegram": handle,
+                    "name": full_name,
+                    "telegram_user_id": user.id,
+                    "consent_152fz": True,
+                },
+            )
+            resp.raise_for_status()
+            return resp.json()
+    except Exception as exc:
+        logging.warning("Backend sync failed: %s", exc)
+        return None
+
+
 @dp.message(CommandStart())
 async def cmd_start(message: Message) -> None:
+    # Сразу привязываем telegram_user_id к @username в SQLite, чтобы приходили уведомления о записях с сайта
+    await sync_telegram_user(message.from_user)
     await message.answer(
         "Привет! Это клиентский бот проекта «Настя и соавтор».\n\n"
-        "Через него можно получить одноразовый код для закрытого кабинета, "
-        "подтвердить согласие по 152-ФЗ и отправлять короткие чек-ины после практик. "
-        "Бот не имеет доступа к вашим личным перепискам.",
+        "Я привязал ваш Telegram к платформе — теперь подтверждения записей с сайта будут приходить прямо сюда.\n"
+        "Через кнопки ниже можно получить код для закрытого кабинета или отправить чек-ин после практики.",
         reply_markup=main_keyboard(),
     )
 
 
 @dp.callback_query(F.data == "consent_and_code")
 async def handle_consent_and_code(callback: CallbackQuery) -> None:
-    user = callback.from_user
-    handle = f"@{user.username}" if user.username else f"@tg_{user.id}"
-    full_name = user.full_name or "Клиент"
-
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.post(
-            f"{API_BASE_URL}/api/auth/request-code",
-            json={
-                "telegram": handle,
-                "name": full_name,
-                "telegram_user_id": user.id,
-                "consent_152fz": True,
-            },
-        )
-        resp.raise_for_status()
-        data = resp.json()
+    data = await sync_telegram_user(callback.from_user)
+    if not data:
+        await callback.message.answer("Не удалось связаться с сервером платформы. Проверь, запущен ли бэкенд.")
+        await callback.answer()
+        return
 
     await callback.message.answer(
         f"Согласие на обработку данных по 152-ФЗ зафиксировано.\n"
@@ -88,19 +102,17 @@ async def handle_start_checkin(callback: CallbackQuery) -> None:
 @dp.callback_query(F.data.startswith("energy:"))
 async def handle_energy_pick(callback: CallbackQuery) -> None:
     energy = int(callback.data.split(":")[1])
-    user = callback.from_user
-    handle = f"@{user.username}" if user.username else f"@tg_{user.id}"
+    data = await sync_telegram_user(callback.from_user)
+    if not data:
+        await callback.message.answer("Сервер сейчас недоступен.")
+        await callback.answer()
+        return
 
     async with httpx.AsyncClient(timeout=10.0) as client:
-        auth_resp = await client.post(
-            f"{API_BASE_URL}/api/auth/request-code",
-            json={"telegram": handle, "name": user.full_name or "Клиент", "telegram_user_id": user.id, "consent_152fz": True},
-        )
-        client_id = auth_resp.json()["client_id"]
         await client.post(
             f"{API_BASE_URL}/api/cabinet/checkins",
             json={
-                "client_id": client_id,
+                "client_id": data["client_id"],
                 "energy": energy,
                 "body_state": "Отправлено через Telegram-бот",
                 "note": f"Быстрый чек-ин из бота (энергия {energy}/5)",
@@ -123,7 +135,6 @@ async def handle_event_info(callback: CallbackQuery) -> None:
 
 @dp.message(Command("note"))
 async def handle_admin_manual_note(message: Message) -> None:
-    """Phase 2: осознанное ручное добавление заметки админом без чтения личных папок Telegram."""
     if ADMIN_TELEGRAM_ID and message.from_user.id != ADMIN_TELEGRAM_ID:
         await message.answer("Команда доступна только администратору проекта.")
         return

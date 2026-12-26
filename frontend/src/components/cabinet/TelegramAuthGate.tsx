@@ -15,7 +15,7 @@ export function TelegramAuthGate() {
     setError('');
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!consent) {
       setError('Для входа и сохранения чек-инов требуется согласие на обработку данных по 152-ФЗ.');
@@ -26,7 +26,10 @@ export function TelegramAuthGate() {
       return;
     }
     setError('');
-    loginCabinet(name);
+    const ok = await loginCabinet(name, code);
+    if (!ok) {
+      setError('Неверный 6-значный код. Получи актуальный код в Telegram-боте или проверь вкладку CRM.');
+    }
   };
 
   return (
