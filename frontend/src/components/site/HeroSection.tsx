@@ -45,7 +45,7 @@ export function HeroSection() {
         <div className="lg:col-span-7">
           <figure className="overflow-hidden rounded-2xl border border-line bg-tint">
             <img
-              src="/images/hero-studio.jpg"
+              src="./images/hero-studio.jpg"
               alt="Светлый зал для практик с естественным утренним светом и занятием по мобильности позвоночника"
               className="w-full h-auto object-cover aspect-[16/10] sm:aspect-[16/9]"
             />

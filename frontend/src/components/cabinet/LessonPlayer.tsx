@@ -49,7 +49,7 @@ export function LessonPlayer() {
           ) : (
             <>
               <img
-                src="/images/lesson-cover.jpg"
+                src="./images/lesson-cover.jpg"
                 alt="Превью видеоурока"
                 className="w-full h-full object-cover opacity-85"
               />

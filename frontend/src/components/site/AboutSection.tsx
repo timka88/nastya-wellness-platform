@@ -11,7 +11,7 @@ export function AboutSection() {
           <div className="lg:col-span-5">
             <figure className="overflow-hidden rounded-2xl border border-line bg-tint">
               <img
-                src="/images/about-space.jpg"
+                src="./images/about-space.jpg"
                 alt="Камерное пространство для офлайн-встреч с ковриками из льна и чаем после практики"
                 className="w-full h-auto object-cover aspect-[4/3]"
               />

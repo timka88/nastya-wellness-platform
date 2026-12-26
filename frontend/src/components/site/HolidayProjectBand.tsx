@@ -54,7 +54,7 @@ export function HolidayProjectBand() {
           <div className="lg:col-span-5">
             <div className="overflow-hidden rounded-2xl border border-line-deep">
               <img
-                src="/images/lesson-cover.jpg"
+                src="./images/lesson-cover.jpg"
                 alt="Утренняя домашняя дыхательная практика в светлой комнате"
                 className="w-full h-auto object-cover aspect-[16/10]"
               />

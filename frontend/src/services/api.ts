@@ -1,10 +1,12 @@
 import type { ClientProfile } from '../types/platform';
 
 const STORAGE_KEY = 'nastya_wellness_mvp_v1';
-const FALLBACK_API =
-  typeof window !== 'undefined'
-    ? `${window.location.protocol}//${window.location.hostname}:8000`
-    : '';
+const IS_LOCAL_HOST =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+const FALLBACK_API = IS_LOCAL_HOST
+  ? `${window.location.protocol}//${window.location.hostname}:8000`
+  : '';
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || FALLBACK_API).replace(/\/$/, '');
 
 export async function apiRequest<T>(path: string, options?: RequestInit): Promise<T | null> {
